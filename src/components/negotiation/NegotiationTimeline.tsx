@@ -14,11 +14,11 @@ export default function NegotiationTimeline() {
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
 
-  const roundsMap = records.reduce<Record<number, typeof records>>((acc, r) => {
+  const roundsMap = records.reduce((acc, r) => {
     if (!acc[r.round]) acc[r.round] = [];
     acc[r.round].push(r);
     return acc;
-  }, {});
+  }, {} as Record<number, typeof records>);
   const roundNumbers = Object.keys(roundsMap)
     .map(Number)
     .sort((a, b) => a - b);

@@ -80,8 +80,8 @@ export default function RiskFilterBar() {
 
   const stats = getCaseStats();
 
-  const storeOptions = useMemo(() => {
-    const set = new Set(cases.map((c) => c.storeName));
+  const storeOptions = useMemo<string[]>(() => {
+    const set = new Set<string>(cases.map((c) => c.storeName));
     return Array.from(set);
   }, [cases]);
 

@@ -21,12 +21,48 @@ import {
   MOCK_ARCHIVES,
 } from '@/data/mockCases';
 import { calculateRiskScore, scoreToLevel } from '@/utils/riskCalculator';
+import { generateCaseId } from '@/utils/formatters';
+
+const STORAGE_KEY = 'medlegal_casestore_v1';
 
 interface FilterState {
   riskLevels: RiskLevel[];
   statuses: CaseStatus[];
   storeName: string;
   keyword: string;
+  showClosed?: boolean;
+}
+
+interface PersistedShape {
+  cases: CaseRecord[];
+  evidenceMap: Record<string, EvidenceItem[]>;
+  negotiationMap: Record<string, NegotiationRound[]>;
+  riskMap: Record<string, RiskAssessment>;
+  approvalMap: Record<string, ApprovalRecord[]>;
+  archiveMap: Record<string, ClosureArchive>;
+  selectedCaseId: string | null;
+  filters: FilterState;
+}
+
+function loadFromStorage(): Partial<PersistedShape> | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.cases)) return parsed as Partial<PersistedShape>;
+    return null;
+  } catch { return null; }
+}
+
+function persistState(s: PersistedShape) {
+  try {
+    const toSave = {
+      cases: s.cases, evidenceMap: s.evidenceMap, negotiationMap: s.negotiationMap,
+      riskMap: s.riskMap, approvalMap: s.approvalMap, archiveMap: s.archiveMap,
+      selectedCaseId: s.selectedCaseId, filters: s.filters,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+  } catch {}
 }
 
 interface CaseState {
@@ -75,17 +111,28 @@ interface CaseState {
     caseId: string,
     patch: Partial<Pick<CaseRecord, 'storeName' | 'doctorName' | 'paymentRecord'>>
   ) => void;
+
+  addCase: (c: Omit<CaseRecord, 'id'|'createdAt'|'updatedAt'|'riskScore'|'riskLevel'|'status'|'totalAmount'|'handler'> & Partial<Pick<CaseRecord,'status'|'totalAmount'|'handler'>>) => string;
+  updateCase: (id: string, patch: Partial<CaseRecord> & { customer?: Partial<CaseRecord['customer']>; services?: CaseRecord['services'] }) => void;
+  removeEvidence: (caseId: string, evidenceId: string) => void;
+  updateEvidenceRemark: (caseId: string, evidenceId: string, remark: string) => void;
+  resetToDemo: () => void;
+  exportArchiveData: () => string;
+  getClosedCasesCount: () => number;
 }
 
-export const useCaseStore = create<CaseState>((set, get) => ({
-  cases: MOCK_CASES,
-  evidenceMap: MOCK_EVIDENCE,
-  negotiationMap: MOCK_NEGOTIATIONS,
-  riskMap: MOCK_RISK_ASSESSMENTS,
-  approvalMap: MOCK_APPROVALS,
-  archiveMap: MOCK_ARCHIVES,
-  selectedCaseId: MOCK_CASES[0]?.id ?? null,
-  filters: { riskLevels: [], statuses: [], storeName: '', keyword: '' },
+export const useCaseStore = create<CaseState>((set, get) => {
+  const initial = loadFromStorage();
+  const defaultStatuses: CaseStatus[] = ['pending','negotiating','approving','escalated'];
+  return {
+  cases: initial?.cases ?? MOCK_CASES,
+  evidenceMap: initial?.evidenceMap ?? MOCK_EVIDENCE,
+  negotiationMap: initial?.negotiationMap ?? MOCK_NEGOTIATIONS,
+  riskMap: initial?.riskMap ?? MOCK_RISK_ASSESSMENTS,
+  approvalMap: initial?.approvalMap ?? MOCK_APPROVALS,
+  archiveMap: initial?.archiveMap ?? MOCK_ARCHIVES,
+  selectedCaseId: initial?.selectedCaseId ?? ((initial?.cases?.[0]?.id) || (MOCK_CASES[0]?.id ?? null)),
+  filters: initial?.filters ?? { riskLevels: [], statuses: defaultStatuses, storeName: '', keyword: '' },
 
   setSelectedCase: (id) => set({ selectedCaseId: id }),
 
@@ -98,7 +145,7 @@ export const useCaseStore = create<CaseState>((set, get) => ({
   setFilterKeyword: (keyword) =>
     set((s) => ({ filters: { ...s.filters, keyword } })),
   resetFilters: () =>
-    set({ filters: { riskLevels: [], statuses: [], storeName: '', keyword: '' } }),
+    set({ filters: { riskLevels: [], statuses: defaultStatuses, storeName: '', keyword: '' } }),
 
   getFilteredCases: () => {
     const { cases, filters } = get();
@@ -313,11 +360,115 @@ export const useCaseStore = create<CaseState>((set, get) => ({
       };
     }),
 
+  removeEvidence: (caseId, evidenceId) =>
+    set((s) => {
+      const existing = s.evidenceMap[caseId] || [];
+      return {
+        evidenceMap: {
+          ...s.evidenceMap,
+          [caseId]: existing.filter((e) => e.id !== evidenceId),
+        },
+      };
+    }),
+
+  updateEvidenceRemark: (caseId, evidenceId, remark) =>
+    set((s) => {
+      const existing = s.evidenceMap[caseId] || [];
+      return {
+        evidenceMap: {
+          ...s.evidenceMap,
+          [caseId]: existing.map((e) =>
+            e.id === evidenceId ? { ...e, remark } : e
+          ),
+        },
+      };
+    }),
+
   updateCaseCustomer: (caseId, patch) =>
     set((s) => ({
       cases: s.cases.map((c) => (c.id === caseId ? { ...c, ...patch } : c)),
     })),
-}));
+
+  addCase: (c) => {
+    const id = generateCaseId();
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const hasServices = c.services && c.services.length > 0;
+    const totalAmount = hasServices ? c.services.reduce((sum, s) => sum + (s.amount || 0), 0) : 0;
+    const input = c as CaseRecord;
+    const newCase: CaseRecord = {
+      ...c,
+      id,
+      status: c.status ?? 'pending',
+      riskLevel: input.riskLevel ?? 'low',
+      riskScore: input.riskScore ?? 10,
+      handler: (input as any).handler ?? '当前用户',
+      totalAmount,
+      createdAt: now,
+      updatedAt: now,
+    };
+    set((s) => ({
+      cases: [newCase, ...s.cases],
+      selectedCaseId: id,
+    }));
+    return id;
+  },
+
+  updateCase: (id, patch) =>
+    set((s) => {
+      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      return {
+        cases: s.cases.map((c) => {
+          if (c.id !== id) return c;
+          const merged: CaseRecord = { ...c, ...patch, updatedAt: now };
+          if (patch.customer) {
+            merged.customer = { ...c.customer, ...patch.customer };
+          }
+          if (patch.services) {
+            merged.services = patch.services;
+            merged.totalAmount = patch.services.reduce((sum, srv) => sum + (srv.amount || 0), 0);
+          }
+          return merged;
+        }),
+      };
+    }),
+
+  exportArchiveData: () => {
+    const { cases, archiveMap } = get();
+    const closedCases = cases.filter((c) => c.status === 'closed');
+    const closedCaseIds = new Set(closedCases.map((c) => c.id));
+    const filteredArchiveMap: Record<string, ClosureArchive> = {};
+    closedCaseIds.forEach((cid) => {
+      if (archiveMap[cid]) filteredArchiveMap[cid] = archiveMap[cid];
+    });
+    return JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      cases: closedCases,
+      archiveMap: filteredArchiveMap,
+    });
+  },
+
+  getClosedCasesCount: () => {
+    const { cases } = get();
+    return cases.filter((c) => c.status === 'closed').length;
+  },
+
+  resetToDemo: () => {
+    localStorage.removeItem(STORAGE_KEY);
+    set({
+      cases: MOCK_CASES,
+      evidenceMap: MOCK_EVIDENCE,
+      negotiationMap: MOCK_NEGOTIATIONS,
+      riskMap: MOCK_RISK_ASSESSMENTS,
+      approvalMap: MOCK_APPROVALS,
+      archiveMap: MOCK_ARCHIVES,
+      selectedCaseId: MOCK_CASES[0]?.id ?? null,
+      filters: { riskLevels: [], statuses: ['pending','negotiating','approving','escalated'], storeName: '', keyword: '' },
+    });
+  },
+  };
+});
+
+useCaseStore.subscribe((s) => persistState(s));
 
 type PanelKey = 'cases' | 'evidence' | 'negotiation' | 'risk' | 'approval' | 'archive';
 

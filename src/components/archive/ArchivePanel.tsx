@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import PanelFrame from '@/components/workbench/PanelFrame';
-import { Archive, Check, X, Plus, FileText, DollarSign, Shield, Search, XCircle } from 'lucide-react';
+import { Archive, Check, CheckCircle, X, Plus, FileText, DollarSign, Shield, Search, XCircle } from 'lucide-react';
 import { useCaseStore } from '@/store/useCaseStore';
 import { formatCurrency, formatDate } from '@/utils/formatters';
 import { cn } from '@/lib/utils';
@@ -44,6 +44,7 @@ export default function ArchivePanel() {
   const { selectedCaseId, cases, archiveMap, updateArchiveStep, setFinalAmount, setArchiveSummary, closeCase } = useCaseStore();
   const currentCase = cases.find((c) => c.id === selectedCaseId);
   const archive = selectedCaseId ? archiveMap[selectedCaseId] : null;
+  const isClosed = currentCase?.status === 'closed';
 
   const [finalAmountInput, setFinalAmountInput] = useState<string>(archive?.finalAmount ? String(archive.finalAmount) : '');
   const [summary, setSummary] = useState<string>(archive?.caseSummary ?? '');
@@ -52,6 +53,38 @@ export default function ArchivePanel() {
   const [tags, setTags] = useState<string[]>(archive?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
   const [detailCase, setDetailCase] = useState<{ case: CaseRecord; archive: ClosureArchive } | null>(null);
+  const [saveIndicator, setSaveIndicator] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const saveFlashRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (archive) {
+      setFinalAmountInput(archive.finalAmount ? String(archive.finalAmount) : '');
+      setSummary(archive.caseSummary ?? '');
+      setLessons(archive.lessons ?? []);
+      setTags(archive.tags ?? []);
+    }
+  }, [selectedCaseId, archive?.finalAmount, archive?.caseSummary, archive?.lessons?.length, archive?.tags?.length]);
+
+  useEffect(() => {
+    if (!saveIndicator) return;
+    const t = setTimeout(() => setSaveIndicator(null), 3000);
+    return () => clearTimeout(t);
+  }, [saveIndicator]);
+
+  useEffect(() => {
+    if (!successBanner) return;
+    const t = setTimeout(() => setSuccessBanner(null), 4000);
+    return () => clearTimeout(t);
+  }, [successBanner]);
+
+  function triggerSaveIndicator() {
+    if (saveFlashRef.current) clearTimeout(saveFlashRef.current);
+    setSaveIndicator(null);
+    saveFlashRef.current = setTimeout(() => {
+      setSaveIndicator('✓ 已自动保存');
+    }, 30);
+  }
 
   const closedCases = cases.filter((c) => c.status === 'closed' && c.id !== selectedCaseId);
   const referableCases = closedCases
@@ -65,57 +98,107 @@ export default function ArchivePanel() {
     .slice(0, 3);
 
   function handleStepToggle(step: 'settlement' | 'payment' | 'nda', done: boolean) {
-    if (!selectedCaseId) return;
+    if (!selectedCaseId || isClosed) return;
     updateArchiveStep(selectedCaseId, step, done);
   }
 
-  function handleConfirmAmount() {
+  function handleAmountBlur(val: string) {
     if (!selectedCaseId) return;
-    const amt = Number(finalAmountInput);
-    if (isNaN(amt) || amt < 0) return;
-    setFinalAmount(selectedCaseId, amt);
+    const amt = Number(val);
+    if (isNaN(amt) || amt < 0) {
+      setFinalAmount(selectedCaseId, 0);
+    } else {
+      setFinalAmount(selectedCaseId, amt);
+    }
+    triggerSaveIndicator();
+  }
+
+  function handleSummaryBlur() {
+    if (!selectedCaseId) return;
+    setArchiveSummary(selectedCaseId, summary, lessons, tags);
+    triggerSaveIndicator();
   }
 
   function addLesson() {
+    if (isClosed) return;
     const v = lessonInput.trim();
     if (!v || lessons.includes(v)) return;
-    setLessons([...lessons, v]);
+    const newLessons = [...lessons, v];
+    setLessons(newLessons);
     setLessonInput('');
+    if (selectedCaseId) {
+      setArchiveSummary(selectedCaseId, summary, newLessons, tags);
+      triggerSaveIndicator();
+    }
   }
 
   function removeLesson(v: string) {
-    setLessons(lessons.filter((l) => l !== v));
+    if (isClosed) return;
+    const newLessons = lessons.filter((l) => l !== v);
+    setLessons(newLessons);
+    if (selectedCaseId) {
+      setArchiveSummary(selectedCaseId, summary, newLessons, tags);
+      triggerSaveIndicator();
+    }
   }
 
   function addTag() {
+    if (isClosed) return;
     const v = tagInput.trim();
     if (!v || tags.includes(v)) return;
-    setTags([...tags, v]);
+    const newTags = [...tags, v];
+    setTags(newTags);
     setTagInput('');
+    if (selectedCaseId) {
+      setArchiveSummary(selectedCaseId, summary, lessons, newTags);
+      triggerSaveIndicator();
+    }
   }
 
   function removeTag(v: string) {
-    setTags(tags.filter((t) => t !== v));
-  }
-
-  function handleSaveArchive() {
-    if (!selectedCaseId) return;
-    setArchiveSummary(selectedCaseId, summary, lessons, tags);
+    if (isClosed) return;
+    const newTags = tags.filter((t) => t !== v);
+    setTags(newTags);
+    if (selectedCaseId) {
+      setArchiveSummary(selectedCaseId, summary, lessons, newTags);
+      triggerSaveIndicator();
+    }
   }
 
   function handleCloseCase() {
-    if (!selectedCaseId) return;
-    if (!archive?.settlementSigned || !archive?.paymentProof || !archive?.ndaConfirmed) return;
-    if (!archive?.finalAmount) return;
+    if (!selectedCaseId || isClosed) return;
+    setArchiveSummary(selectedCaseId, summary, lessons, tags);
     closeCase(selectedCaseId);
+    setSuccessBanner('✅ 案件已结案归档');
   }
 
-  const allStepsDone = archive && archive.settlementSigned && archive.paymentProof && archive.ndaConfirmed;
-  const canClose = allStepsDone && archive && archive.finalAmount > 0 && summary.trim().length > 0;
+  const stepsDoneCount = archive
+    ? [archive.settlementSigned, archive.paymentProof, archive.ndaConfirmed].filter(Boolean).length
+    : 0;
+  const allStepsDone = stepsDoneCount === 3;
+  const finalAmount = archive?.finalAmount ?? 0;
+  const canClose = isClosed
+    ? false
+    : allStepsDone || (stepsDoneCount >= 2 && finalAmount > 0);
 
   return (
-    <PanelFrame icon={Archive} title="结案档案" panelKey="archive">
+    <PanelFrame
+      icon={Archive}
+      title="结案档案"
+      panelKey="archive"
+      badge={isClosed ? (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-risk-low/15 border border-risk-low/30 text-risk-low text-[11px] font-medium">
+          <CheckCircle className="w-3 h-3" />
+          已结案
+        </span>
+      ) : undefined}
+    >
       <div className="p-3 space-y-4">
+        {successBanner && (
+          <div className="h-9 flex items-center justify-center bg-risk-low/15 border border-risk-low/30 rounded text-risk-low text-[13px] font-medium animate-fade-in">
+            {successBanner}
+          </div>
+        )}
         {!selectedCaseId ? (
           <div className="py-10 text-center text-paper-400 text-sm">请先选择案件</div>
         ) : (
@@ -129,15 +212,14 @@ export default function ArchivePanel() {
               <div className="flex items-start mb-3">
                 {STEPS.map((step, idx) => {
                   const done = archive ? Boolean(archive[step.checkedKey]) : false;
-                  const nextDone = idx < STEPS.length - 1 && archive ? Boolean(archive[STEPS[idx + 1].checkedKey]) : false;
                   const Icon = step.icon;
-                  const lineDone = done && nextDone;
                   return (
                     <div key={step.key} className="flex items-start">
                       <div className="flex flex-col items-center">
                         <label
                           className={cn(
-                            'relative w-11 h-11 rounded-full border-2 flex items-center justify-center cursor-pointer transition-all duration-200',
+                            'relative w-11 h-11 rounded-full border-2 flex items-center justify-center transition-all duration-200',
+                            isClosed ? 'cursor-not-allowed' : 'cursor-pointer',
                             done
                               ? 'bg-risk-low border-risk-low text-white shadow-md'
                               : 'bg-white border-paper-300 text-paper-400 hover:border-brand-400 hover:text-brand-500'
@@ -145,7 +227,8 @@ export default function ArchivePanel() {
                         >
                           <input
                             type="checkbox"
-                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                            className="absolute inset-0 w-full h-full opacity-0"
+                            disabled={isClosed}
                             checked={done}
                             onChange={(e) => handleStepToggle(step.key, e.target.checked)}
                           />
@@ -164,7 +247,7 @@ export default function ArchivePanel() {
                         <div className="w-10 flex-shrink-0 px-0.5 pt-5">
                           <div className={cn(
                             'h-0.5 w-full transition-colors duration-300',
-                            lineDone ? 'bg-risk-low' : 'bg-paper-300'
+                            done ? 'bg-risk-low' : 'bg-paper-300'
                           )} />
                         </div>
                       )}
@@ -172,6 +255,12 @@ export default function ArchivePanel() {
                   );
                 })}
               </div>
+
+              {isClosed && archive?.closedAt && (
+                <div className="mb-3 text-[12px] text-brand-700 flex items-center gap-1.5 px-2 py-1.5 bg-brand-50 rounded border border-brand-100">
+                  📅 <span className="font-medium">结案日期：</span>{formatDate(archive.closedAt, false)}
+                </div>
+              )}
 
               <div className="p-2.5 rounded bg-paper-50 border border-paper-200">
                 <div className="flex items-end gap-2">
@@ -181,16 +270,18 @@ export default function ArchivePanel() {
                       <span className="absolute left-2 top-1/2 -translate-y-1/2 text-paper-500 text-[13px]">¥</span>
                       <input
                         type="number"
-                        value={finalAmountInput}
+                        value={archive?.finalAmount ? String(archive.finalAmount) : finalAmountInput}
                         onChange={(e) => setFinalAmountInput(e.target.value)}
+                        onBlur={(e) => !isClosed && handleAmountBlur(e.target.value)}
+                        disabled={isClosed}
                         placeholder="0.00"
-                        className="form-input pl-6 font-mono-num text-[13px]"
+                        className={cn(
+                          'form-input pl-6 font-mono-num text-[13px]',
+                          (archive?.finalAmount ?? 0) > 0 ? 'bg-risk-low/10' : 'bg-white'
+                        )}
                       />
                     </div>
                   </div>
-                  <button onClick={handleConfirmAmount} className="btn-primary text-[12px]">
-                    确认
-                  </button>
                 </div>
                 {archive?.finalAmount ? (
                   <div className="mt-1.5 flex items-center justify-between">
@@ -208,6 +299,11 @@ export default function ArchivePanel() {
               <div className="text-[12px] font-semibold text-brand-700 mb-2 flex items-center gap-1">
                 <span className="w-1 h-3 bg-brand-600 rounded-sm" />
                 案件摘要沉淀
+                {saveIndicator && (
+                  <span className="ml-auto text-[10px] px-2 py-0.5 rounded bg-paper-100 text-paper-500 font-normal animate-fade-in">
+                    {saveIndicator}
+                  </span>
+                )}
               </div>
               <div className="space-y-2.5">
                 <div>
@@ -217,6 +313,8 @@ export default function ArchivePanel() {
                     rows={5}
                     value={summary}
                     onChange={(e) => setSummary(e.target.value)}
+                    onBlur={handleSummaryBlur}
+                    disabled={isClosed}
                     placeholder="记录案件关键脉络、争议焦点、处理策略和最终结果..."
                   />
                   <div className="text-[10px] text-paper-400 text-right mt-0.5">{summary.length} 字</div>
@@ -231,9 +329,10 @@ export default function ArchivePanel() {
                       value={lessonInput}
                       onChange={(e) => setLessonInput(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addLesson())}
+                      disabled={isClosed}
                       placeholder="输入教训后按回车或点添加"
                     />
-                    <button onClick={addLesson} className="btn-ghost text-[12px]">
+                    <button onClick={addLesson} disabled={isClosed} className="btn-ghost text-[12px] disabled:opacity-50 disabled:cursor-not-allowed">
                       <Plus className="w-3.5 h-3.5" />
                       添加
                     </button>
@@ -246,9 +345,11 @@ export default function ArchivePanel() {
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-50 border border-brand-200 text-brand-700 text-[11px]"
                       >
                         {l}
-                        <button onClick={() => removeLesson(l)} className="hover:text-risk-high transition-colors">
-                          <X className="w-3 h-3" />
-                        </button>
+                        {!isClosed && (
+                          <button onClick={() => removeLesson(l)} className="hover:text-risk-high transition-colors">
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
                       </span>
                     ))}
                   </div>
@@ -263,9 +364,10 @@ export default function ArchivePanel() {
                       value={tagInput}
                       onChange={(e) => setTagInput(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addTag())}
+                      disabled={isClosed}
                       placeholder="输入标签后按回车或点添加"
                     />
-                    <button onClick={addTag} className="btn-ghost text-[12px]">
+                    <button onClick={addTag} disabled={isClosed} className="btn-ghost text-[12px] disabled:opacity-50 disabled:cursor-not-allowed">
                       <Plus className="w-3.5 h-3.5" />
                       添加
                     </button>
@@ -278,48 +380,45 @@ export default function ArchivePanel() {
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-risk-low/10 border border-risk-low/30 text-risk-low text-[11px]"
                       >
                         {t}
-                        <button onClick={() => removeTag(t)} className="hover:text-risk-high transition-colors">
-                          <X className="w-3 h-3" />
-                        </button>
+                        {!isClosed && (
+                          <button onClick={() => removeTag(t)} className="hover:text-risk-high transition-colors">
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
                       </span>
                     ))}
                   </div>
                 </div>
 
                 <div className="flex gap-2 pt-1">
-                  <button onClick={handleSaveArchive} className="btn-primary text-[12px] flex-1">
-                    保存档案
-                  </button>
-                  <button
-                    onClick={handleCloseCase}
-                    disabled={!canClose || currentCase?.status === 'closed'}
-                    className={cn(
-                      'text-[12px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded font-medium transition-all duration-100 shadow-sm',
-                      canClose && currentCase?.status !== 'closed'
-                        ? 'bg-risk-low text-white hover:bg-green-700 active:translate-y-px disabled:opacity-50 disabled:cursor-not-allowed'
-                        : 'bg-paper-200 text-paper-500 cursor-not-allowed'
-                    )}
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    {currentCase?.status === 'closed' ? '已结案' : '结案归档'}
-                  </button>
+                  {isClosed ? (
+                    <button
+                      disabled
+                      className="text-[12px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded font-medium bg-risk-low/15 text-risk-low border border-risk-low/30 cursor-default"
+                    >
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      已结案
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleCloseCase}
+                      disabled={!canClose}
+                      className={cn(
+                        'text-[12px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded font-medium transition-all duration-100 shadow-sm',
+                        canClose
+                          ? 'bg-risk-low text-white hover:bg-green-700 active:translate-y-px disabled:opacity-50 disabled:cursor-not-allowed'
+                          : 'bg-paper-200 text-paper-500 cursor-not-allowed'
+                      )}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      结案归档
+                    </button>
+                  )}
                 </div>
-                {!allStepsDone && currentCase?.status !== 'closed' && (
-                  <div className="text-[10px] text-risk-high flex items-center gap-1">
+                {!canClose && !isClosed && (
+                  <div className="text-[10px] text-risk-high flex items-center gap-1 px-2 py-1 rounded bg-risk-high/5 border border-risk-high/20">
                     <XCircle className="w-3 h-3" />
-                    请完成三步骤确认后再结案
-                  </div>
-                )}
-                {allStepsDone && (!archive?.finalAmount || archive.finalAmount <= 0) && (
-                  <div className="text-[10px] text-risk-high flex items-center gap-1">
-                    <XCircle className="w-3 h-3" />
-                    请确认最终赔付金额
-                  </div>
-                )}
-                {allStepsDone && archive?.finalAmount && archive.finalAmount > 0 && summary.trim().length === 0 && (
-                  <div className="text-[10px] text-risk-medium flex items-center gap-1">
-                    <XCircle className="w-3 h-3" />
-                    建议填写案件摘要再结案
+                    至少需要完成两步骤且确认赔付金额
                   </div>
                 )}
               </div>
